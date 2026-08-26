@@ -6,7 +6,8 @@ INSTALL_PATH="/usr/local/sbin/${PROGRAM}"
 CONFIG_PATH="/etc/${PROGRAM}.conf"
 IFACE_PATH="/etc/${PROGRAM}.interface"
 UNIT_PATH="/etc/systemd/system/${PROGRAM}.service"
-FILTER_PREF="49152"
+FILTER_PREF_IP="49152"
+FILTER_PREF_IPV6="49153"
 DEFAULT_BURST="256k"
 
 die() {
@@ -67,24 +68,33 @@ ensure_clsact() {
 }
 
 clear_filters() {
-  local iface="$1" direction family
+  local iface="$1" direction
   for direction in ingress egress; do
-    for family in ip ipv6; do
-      tc filter del dev "$iface" "$direction" protocol "$family" pref "$FILTER_PREF" 2>/dev/null || true
-    done
+    tc filter del dev "$iface" "$direction" protocol ip pref "$FILTER_PREF_IP" 2>/dev/null || true
+    tc filter del dev "$iface" "$direction" protocol ipv6 pref "$FILTER_PREF_IPV6" 2>/dev/null || true
   done
 }
 
+filter_pref_for_family() {
+  case "$1" in
+    ip) printf '%s\n' "$FILTER_PREF_IP" ;;
+    ipv6) printf '%s\n' "$FILTER_PREF_IPV6" ;;
+    *) die "不支持的协议族：$1" ;;
+  esac
+}
+
 add_filter_new_policer() {
-  local iface="$1" direction="$2" family="$3" l4proto="$4" port_field="$5" port="$6" rate="$7" index="$8"
-  tc filter add dev "$iface" "$direction" protocol "$family" pref "$FILTER_PREF" \
+  local iface="$1" direction="$2" family="$3" l4proto="$4" port_field="$5" port="$6" rate="$7" index="$8" pref
+  pref="$(filter_pref_for_family "$family")"
+  tc filter add dev "$iface" "$direction" protocol "$family" pref "$pref" \
     flower ip_proto "$l4proto" "$port_field" "$port" skip_hw \
     action police rate "$rate" burst "$DEFAULT_BURST" conform-exceed drop/ok index "$index"
 }
 
 add_filter_shared_policer() {
-  local iface="$1" direction="$2" family="$3" l4proto="$4" port_field="$5" port="$6" index="$7"
-  tc filter add dev "$iface" "$direction" protocol "$family" pref "$FILTER_PREF" \
+  local iface="$1" direction="$2" family="$3" l4proto="$4" port_field="$5" port="$6" index="$7" pref
+  pref="$(filter_pref_for_family "$family")"
+  tc filter add dev "$iface" "$direction" protocol "$family" pref "$pref" \
     flower ip_proto "$l4proto" "$port_field" "$port" skip_hw \
     action police index "$index"
 }
@@ -253,7 +263,8 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
-  systemctl enable --now "$PROGRAM.service"
+  systemctl enable "$PROGRAM.service"
+  systemctl restart "$PROGRAM.service"
   info "安装完成。添加规则示例：${PROGRAM} add 35682 20mbit"
 }
 
