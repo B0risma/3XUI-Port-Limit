@@ -20,14 +20,14 @@ info() {
 }
 
 require_root() {
-  [ "$(id -u)" -eq 0 ] || die "请使用 root 运行"
+  [ "$(id -u)" -eq 0 ] || die "Please run as root"
 }
 
 validate_port() {
   case "${1:-}" in
-    ''|*[!0-9]*) die "端口必须是 1-65535 的整数" ;;
+    ''|*[!0-9]*) die "Port must be an integer between 1 and 65535" ;;
   esac
-  [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || die "端口必须是 1-65535 的整数"
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || die "Port must be an integer between 1 and 65535"
 }
 
 normalize_rate() {
@@ -36,7 +36,7 @@ normalize_rate() {
     rate="${rate}mbit"
   fi
   [[ "$rate" =~ ^[0-9]+([.][0-9]+)?(kbit|mbit|gbit)$ ]] || \
-    die "带宽格式错误；示例：500kbit、10mbit、1gbit，纯数字按 mbit 处理"
+    die "Invalid bandwidth format; examples: 500kbit, 10mbit, 1gbit; plain numbers are treated as mbit"
   printf '%s\n' "$rate"
 }
 
@@ -51,13 +51,13 @@ detect_iface() {
   if [ -z "$iface" ]; then
     iface="$(ip -o -6 route show default 2>/dev/null | awk '{print $5; exit}')"
   fi
-  [ -n "$iface" ] || die "无法识别公网网卡，请运行：${PROGRAM} set-iface eth0"
-  [ -e "/sys/class/net/$iface" ] || die "网卡不存在：$iface"
+  [ -n "$iface" ] || die "Unable to detect public network interface, please run: ${PROGRAM} set-iface eth0"
+  [ -e "/sys/class/net/$iface" ] || die "Interface does not exist: $iface"
   printf '%s\n' "$iface"
 }
 
 ensure_tc() {
-  command -v tc >/dev/null 2>&1 || die "缺少 tc，请先运行：apt-get update && apt-get install -y iproute2"
+  command -v tc >/dev/null 2>&1 || die "tc is missing, please run first: apt-get update && apt-get install -y iproute2"
 }
 
 ensure_clsact() {
@@ -79,7 +79,7 @@ filter_pref_for_family() {
   case "$1" in
     ip) printf '%s\n' "$FILTER_PREF_IP" ;;
     ipv6) printf '%s\n' "$FILTER_PREF_IPV6" ;;
-    *) die "不支持的协议族：$1" ;;
+    *) die "Unsupported protocol family: $1" ;;
   esac
 }
 
@@ -101,7 +101,7 @@ add_filter_shared_policer() {
 
 police_indexes() {
   local port="$1"
-  # 使用保留区间内的固定索引，让同一端口的 TCP/UDP、IPv4/IPv6 共用令牌桶。
+  # Use fixed indexes in the reserved range so TCP/UDP and IPv4/IPv6 for the same port share the token bucket.
   printf '%s %s\n' "$((1000000 + port * 2))" "$((1000001 + port * 2))"
 }
 
@@ -131,11 +131,11 @@ apply_rules() {
     install -m 600 /dev/null "$CONFIG_PATH"
   fi
 
-  # 先验证完整配置，避免格式错误时清掉当前仍在工作的规则。
+  # Validate the full configuration first to avoid clearing currently working rules when there is a format error.
   while read -r port rate extra; do
     [ -n "${port:-}" ] || continue
     [[ "$port" == \#* ]] && continue
-    [ -z "${extra:-}" ] || die "配置行格式错误：$port $rate $extra"
+    [ -z "${extra:-}" ] || die "Invalid configuration line format: $port $rate $extra"
     validate_port "$port"
     normalize_rate "$rate" >/dev/null
   done < "$CONFIG_PATH"
@@ -146,7 +146,7 @@ apply_rules() {
   while read -r port rate extra; do
     [ -n "${port:-}" ] || continue
     [[ "$port" == \#* ]] && continue
-    [ -z "${extra:-}" ] || die "配置行格式错误：$port $rate $extra"
+    [ -z "${extra:-}" ] || die "Invalid configuration line format: $port $rate $extra"
     validate_port "$port"
     rate="$(normalize_rate "$rate")"
 
@@ -154,8 +154,8 @@ apply_rules() {
     tc actions delete action police index "$ingress_index" 2>/dev/null || true
     tc actions delete action police index "$egress_index" 2>/dev/null || true
 
-    # 客户端 -> 3x-ui：进入公网端口；3x-ui -> 客户端：从公网端口发出。
-    # 每个方向分别共用一个 policer，因此 TCP+UDP、IPv4+IPv6 的合计不会突破所设速率。
+    # Client -> 3x-ui: enters the public port; 3x-ui -> client: sent from the public port.
+    # Each direction shares one policer, so the combined TCP+UDP and IPv4+IPv6 traffic will not exceed the configured rate.
     add_filter_new_policer    "$iface" ingress ip   tcp dst_port "$port" "$rate" "$ingress_index"
     add_filter_shared_policer "$iface" ingress ip   udp dst_port "$port" "$ingress_index"
     add_filter_shared_policer "$iface" ingress ipv6 tcp dst_port "$port" "$ingress_index"
@@ -168,7 +168,7 @@ apply_rules() {
     count=$((count + 1))
   done < "$CONFIG_PATH"
 
-  info "已应用 $count 条端口限速规则；网卡：$iface；TCP/UDP、IPv4/IPv6、上下行分别限速。"
+  info "Applied $count port rate limit rules; interface: $iface; TCP/UDP, IPv4/IPv6, and ingress/egress are rate-limited separately."
 }
 
 save_rule() {
@@ -207,8 +207,8 @@ list_rules() {
   if [ -s "$CONFIG_PATH" ]; then
     awk '!/^#/ && NF >= 2 {printf "%-10s %s\n", $1, $2}' "$CONFIG_PATH"
   fi
-  printf '\n网卡：%s\n' "$iface"
-  printf '说明：速率分别应用于 TCP/UDP 的入口和出口方向，不是上下行合计值。\n'
+  printf '\nInterface: %s\n' "$iface"
+  printf 'Note: The rate applies separately to the ingress and egress directions of TCP/UDP, not as a combined upload/download value.\n'
 }
 
 show_stats() {
@@ -216,14 +216,14 @@ show_stats() {
   ensure_tc
   local iface port rate extra ingress_index egress_index
   iface="$(detect_iface)"
-  info "网卡：$iface"
+  info "Interface: $iface"
   while read -r port rate extra; do
     [ -n "${port:-}" ] || continue
     [[ "$port" == \#* ]] && continue
     read -r ingress_index egress_index < <(police_indexes "$port")
-    info "=== 端口 $port / ingress / $rate ==="
+    info "=== Port $port / ingress / $rate ==="
     tc -s actions get action police index "$ingress_index" || true
-    info "=== 端口 $port / egress / $rate ==="
+    info "=== Port $port / egress / $rate ==="
     tc -s actions get action police index "$egress_index" || true
   done < "$CONFIG_PATH"
 }
@@ -231,8 +231,8 @@ show_stats() {
 set_iface() {
   require_root
   local iface="${1:-}"
-  [ -n "$iface" ] || die "用法：${PROGRAM} set-iface eth0"
-  [ -e "/sys/class/net/$iface" ] || die "网卡不存在：$iface"
+  [ -n "$iface" ] || die "Usage: ${PROGRAM} set-iface eth0"
+  [ -e "/sys/class/net/$iface" ] || die "Interface does not exist: $iface"
   printf '%s\n' "$iface" > "$IFACE_PATH"
   chmod 600 "$IFACE_PATH"
   apply_rules
@@ -265,7 +265,7 @@ UNIT
   systemctl daemon-reload
   systemctl enable "$PROGRAM.service"
   systemctl restart "$PROGRAM.service"
-  info "安装完成。添加规则示例：${PROGRAM} add 35682 20mbit"
+  info "Installation complete. Example of adding a rule: ${PROGRAM} add 35682 20mbit"
 }
 
 uninstall_service() {
@@ -278,24 +278,24 @@ uninstall_service() {
   delete_configured_police_actions
   rm -f "$UNIT_PATH" "$INSTALL_PATH" "$CONFIG_PATH" "$IFACE_PATH"
   systemctl daemon-reload
-  info "已删除本脚本的服务、配置和 tc 过滤器；未删除 clsact，以免影响其他程序。"
+  info "Deleted this script's service, configuration, and tc filters; clsact was not deleted to avoid affecting other programs."
 }
 
 usage() {
   cat <<EOF
-用法：
-  $PROGRAM install                 安装并启用开机自动恢复
-  $PROGRAM add PORT RATE           添加/更新端口限速
-  $PROGRAM del PORT                删除端口限速
-  $PROGRAM list                    查看配置
-  $PROGRAM stats                   查看 tc 命中和丢包统计
-  $PROGRAM apply                   重新应用全部规则
-  $PROGRAM set-iface IFACE         手动指定公网网卡
-  $PROGRAM clear                   暂时清除 tc 规则，保留配置
-  $PROGRAM uninstall               完整卸载本脚本
+Usage:
+  $PROGRAM install                 Install and enable automatic restoration on boot
+  $PROGRAM add PORT RATE           Add/update port rate limit
+  $PROGRAM del PORT                Delete port rate limit
+  $PROGRAM list                    View configuration
+  $PROGRAM stats                   View tc hit and drop statistics
+  $PROGRAM apply                   Reapply all rules
+  $PROGRAM set-iface IFACE         Manually specify public network interface
+  $PROGRAM clear                   Temporarily clear tc rules, keep configuration
+  $PROGRAM uninstall               Completely uninstall this script
 
-RATE 示例：500kbit、10mbit、1gbit；纯数字按 mbit 处理。
-例：$PROGRAM add 35682 20mbit
+RATE examples: 500kbit, 10mbit, 1gbit; plain numbers are treated as mbit.
+Example: $PROGRAM add 35682 20mbit
 EOF
 }
 
@@ -303,18 +303,18 @@ command="${1:-}"
 case "$command" in
   install) install_service ;;
   add)
-    [ "$#" -eq 3 ] || die "用法：$PROGRAM add PORT RATE"
+    [ "$#" -eq 3 ] || die "Usage: $PROGRAM add PORT RATE"
     save_rule "$2" "$3"
     ;;
   del|delete|remove)
-    [ "$#" -eq 2 ] || die "用法：$PROGRAM del PORT"
+    [ "$#" -eq 2 ] || die "Usage: $PROGRAM del PORT"
     delete_rule "$2"
     ;;
   list) list_rules ;;
   stats|status) show_stats ;;
   apply) apply_rules ;;
   set-iface)
-    [ "$#" -eq 2 ] || die "用法：$PROGRAM set-iface IFACE"
+    [ "$#" -eq 2 ] || die "Usage: $PROGRAM set-iface IFACE"
     set_iface "$2"
     ;;
   clear)
@@ -322,9 +322,9 @@ case "$command" in
     ensure_tc
     clear_filters "$(detect_iface)"
     delete_configured_police_actions
-    info "已暂时清除规则；配置仍保留。运行 $PROGRAM apply 可恢复。"
+    info "Rules temporarily cleared; configuration is retained. Run $PROGRAM apply to restore."
     ;;
   uninstall) uninstall_service ;;
   -h|--help|help|'') usage ;;
-  *) die "未知命令：$command；运行 $PROGRAM help 查看帮助" ;;
+  *) die "Unknown command: $command; run $PROGRAM help for help" ;;
 esac
